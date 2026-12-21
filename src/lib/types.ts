@@ -31,7 +31,7 @@ export interface Note {
   user_id: string;
   subject_id: string | null;
   title: string;
-  content: string;
+  content?: string;
   created_at: string;
   updated_at: string;
   subjects?: { id: string; name: string; color: string } | null;

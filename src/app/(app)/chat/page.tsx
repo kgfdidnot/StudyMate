@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import ReactMarkdown from "react-markdown";
+import dynamic from "next/dynamic";
 import {
   Sparkles,
   Plus,
@@ -13,6 +13,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatMessage, ChatSession, Note } from "@/lib/types";
+
+const ReactMarkdown = dynamic(() => import("react-markdown"), {
+  ssr: false,
+});
 
 const SUGGESTED_PROMPTS = [
   "What should I study today?",
@@ -127,20 +131,80 @@ export default function ChatPage() {
           noteId: selectedNoteId || null,
         }),
       });
-      const data = await res.json();
+
       if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "The AI is busy right now. Please try again.");
       }
 
-      if (data.session) {
-        setSessions((prev) => [data.session, ...prev]);
-        setActiveSessionId(data.session.id);
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!contentType.includes("text/event-stream") || !res.body) {
+        const data = await res.json();
+        if (data.session) {
+          setSessions((prev) => [data.session, ...prev]);
+          setActiveSessionId(data.session.id);
+        }
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== tempId),
+          ...(data.messages ?? []),
+        ]);
+        return;
       }
 
+      const assistantTempId = `temp-ai-${Date.now()}`;
       setMessages((prev) => [
-        ...prev.filter((m) => m.id !== tempId),
-        ...(data.messages ?? []),
+        ...prev,
+        {
+          id: assistantTempId,
+          session_id: activeSessionId ?? "temp",
+          user_id: "ai",
+          role: "assistant",
+          content: "",
+          created_at: new Date().toISOString(),
+        },
       ]);
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() ?? "";
+
+        for (const event of events) {
+          const line = event.trim();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+
+          try {
+            const parsed = JSON.parse(payload);
+            if (parsed.type === "meta" && parsed.session) {
+              setSessions((prev) => [parsed.session, ...prev]);
+              setActiveSessionId(parsed.session.id);
+            } else if (parsed.type === "delta" && parsed.content) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantTempId
+                    ? { ...m, content: m.content + parsed.content }
+                    : m
+                )
+              );
+            } else if (parsed.type === "error") {
+              throw new Error(parsed.error || "Stream interrupted.");
+            }
+          } catch (innerErr) {
+            if (innerErr instanceof Error && innerErr.message.includes("Stream")) {
+              throw innerErr;
+            }
+          }
+        }
+      }
     } catch (err) {
       const msg =
         err instanceof Error
@@ -148,7 +212,7 @@ export default function ChatPage() {
           : "The AI is busy right now. Please try again.";
       setErrorMsg(msg);
       toast.error(msg);
-      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setMessages((prev) => prev.filter((m) => m.id !== tempId && !m.id.startsWith("temp-ai-")));
       setInput(trimmed);
     } finally {
       setSending(false);

@@ -1,31 +1,39 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { subjectCreateSchema } from "@/lib/validators";
+import { ServerTimer } from "@/lib/timing";
 
 export async function GET() {
+  const timer = new ServerTimer();
   const supabase = await createClient();
+
   const {
     data: { user },
-  } = await supabase.auth.getUser();
+  } = await timer.measure("auth", () => supabase.auth.getUser());
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [subjectsRes, tasksRes, notesRes] = await Promise.all([
-    supabase
-      .from("subjects")
-      .select("*")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("tasks")
-      .select("subject_id")
-      .eq("user_id", user.id),
-    supabase
-      .from("notes")
-      .select("subject_id")
-      .eq("user_id", user.id),
-  ]);
+  const [subjectsRes, tasksRes, notesRes] = await timer.measure("db", () =>
+    Promise.all([
+      supabase
+        .from("subjects")
+        .select("id, user_id, name, description, color, created_at")
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabase
+        .from("tasks")
+        .select("subject_id")
+        .eq("user_id", user.id)
+        .limit(500),
+      supabase
+        .from("notes")
+        .select("subject_id")
+        .eq("user_id", user.id)
+        .limit(500),
+    ])
+  );
 
   if (subjectsRes.error) {
     return NextResponse.json(
@@ -49,14 +57,24 @@ export async function GET() {
     note_count: noteCounts[s.id] ?? 0,
   }));
 
-  return NextResponse.json({ subjects });
+  return NextResponse.json(
+    { subjects },
+    {
+      headers: {
+        "Server-Timing": timer.header(),
+        "Cache-Control": "private, no-store",
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
+  const timer = new ServerTimer();
   const supabase = await createClient();
+
   const {
     data: { user },
-  } = await supabase.auth.getUser();
+  } = await timer.measure("auth", () => supabase.auth.getUser());
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -70,16 +88,18 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data, error } = await supabase
-    .from("subjects")
-    .insert({
-      user_id: user.id,
-      name: parsed.data.name,
-      description: parsed.data.description || null,
-      color: parsed.data.color,
-    })
-    .select()
-    .single();
+  const { data, error } = await timer.measure("db_insert", () =>
+    supabase
+      .from("subjects")
+      .insert({
+        user_id: user.id,
+        name: parsed.data.name,
+        description: parsed.data.description || null,
+        color: parsed.data.color,
+      })
+      .select("id, user_id, name, description, color, created_at")
+      .single()
+  );
 
   if (error) {
     return NextResponse.json(
@@ -90,6 +110,12 @@ export async function POST(request: Request) {
 
   return NextResponse.json(
     { subject: { ...data, task_count: 0, note_count: 0 } },
-    { status: 201 }
+    {
+      status: 201,
+      headers: {
+        "Server-Timing": timer.header(),
+        "Cache-Control": "private, no-store",
+      },
+    }
   );
 }

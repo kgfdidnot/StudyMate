@@ -50,12 +50,31 @@ export default function NotesPage() {
     return () => clearTimeout(timer);
   }, [loadData]);
 
-  function selectNote(note: Note) {
+  async function selectNote(note: Note) {
     setSelectedId(note.id);
     setTitle(note.title);
-    setContent(note.content);
     setSubjectId(note.subject_id ?? "");
     setSavedFlag(false);
+
+    if (note.content !== undefined) {
+      setContent(note.content);
+      return;
+    }
+
+    setContent("");
+    try {
+      const res = await fetch(`/api/notes/${note.id}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setContent(data.note?.content ?? "");
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === note.id ? { ...n, content: data.note?.content ?? "" } : n
+        )
+      );
+    } catch {
+      toast.error("Could not load note content.");
+    }
   }
 
   async function handleCreate() {

@@ -68,10 +68,13 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    /*
-     * Match all request paths except static files, images, and API routes
-     * (API routes check auth themselves and return 401 JSON).
-     */
-    "/((?!_next/static|_next/image|favicon.ico|api/|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/dashboard/:path*",
+    "/subjects/:path*",
+    "/tasks/:path*",
+    "/notes/:path*",
+    "/chat/:path*",
+    "/settings/:path*",
+    "/login",
+    "/signup",
   ],
 };
