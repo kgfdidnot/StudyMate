@@ -3,15 +3,16 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BookOpen, Loader2 } from "lucide-react";
+import { BookOpen, Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { ThemePicker } from "@/components/ThemePicker";
 
 function friendlySignupError(message: string): string {
   const lower = message.toLowerCase();
   if (lower.includes("already registered") || lower.includes("already exists")) {
-    return "This email is already registered. Try logging in instead.";
+    return "This email is already registered. Try signing in instead.";
   }
   if (lower.includes("password")) {
     return "Password must be at least 8 characters long.";
@@ -24,6 +25,7 @@ export default function SignupPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -70,7 +72,7 @@ export default function SignupPage() {
         router.refresh();
       } else {
         toast.success(
-          "Account created! Check your email to confirm, then log in."
+          "Account created! Check your email to confirm, then sign in."
         );
         router.push("/login");
       }
@@ -97,7 +99,7 @@ export default function SignupPage() {
         <span>StudyMate AI</span>
       </Link>
 
-      <div className="glass-card w-full max-w-md p-8">
+      <div className="glass-card w-full max-w-md p-7 sm:p-8">
         <h1 className="text-2xl font-bold text-[var(--text)]">
           Create your account
         </h1>
@@ -108,11 +110,12 @@ export default function SignupPage() {
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           {error && (
             <div
+              role="alert"
               className="rounded-xl border px-4 py-3 text-sm"
               style={{
-                background: "color-mix(in srgb, var(--hi) 14%, transparent)",
-                borderColor: "color-mix(in srgb, var(--hi) 35%, transparent)",
-                color: "var(--hi)",
+                background: "color-mix(in srgb, var(--danger) 10%, transparent)",
+                borderColor: "color-mix(in srgb, var(--danger) 30%, transparent)",
+                color: "var(--danger)",
               }}
             >
               {error}
@@ -164,17 +167,31 @@ export default function SignupPage() {
             >
               Password
             </label>
-            <input
-              id="password"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 8 characters"
-              className="glass-input w-full rounded-xl px-3.5 py-2.5 text-base"
-            />
+            <div className="relative">
+              <input
+                id="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 8 characters"
+                className="glass-input w-full rounded-xl px-3.5 py-2.5 pr-11 text-base"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <Eye className="h-4 w-4" />
+                )}
+              </button>
+            </div>
           </div>
 
           <button
@@ -187,15 +204,19 @@ export default function SignupPage() {
           </button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-[var(--muted)]">
+        <p className="mt-5 text-center text-sm text-[var(--muted)]">
           Already have an account?{" "}
           <Link
             href="/login"
-            className="font-semibold text-[var(--accent)] hover:underline"
+            className="font-semibold text-[var(--primary)] hover:underline"
           >
-            Log in
+            Sign in
           </Link>
         </p>
+
+        <div className="mt-6 border-t border-[var(--border)] pt-5">
+          <ThemePicker />
+        </div>
       </div>
     </div>
   );
