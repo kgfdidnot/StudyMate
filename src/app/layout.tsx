@@ -21,6 +21,9 @@ export const metadata: Metadata = {
     "Organise your subjects, track tasks and deadlines, write notes, and chat with an AI tutor that knows your study material.",
 };
 
+// Runs before first paint so the saved accent theme never flashes
+const accentInitScript = `(function(){try{var a=localStorage.getItem("studymate-accent");var v=["emerald","slate","blue","teal","violet"];document.documentElement.setAttribute("data-accent",v.indexOf(a)!==-1?a:"emerald");}catch(e){document.documentElement.setAttribute("data-accent","emerald");}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -30,8 +33,12 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
+      data-accent="emerald"
       className={`${inter.variable} ${spaceGrotesk.variable}`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: accentInitScript }} />
+      </head>
       <body className="min-h-screen antialiased">
         <ThemeProvider>
           {children}
@@ -40,10 +47,9 @@ export default function RootLayout({
             richColors
             toastOptions={{
               style: {
-                background: "var(--card)",
-                border: "1px solid var(--line)",
+                background: "var(--surface)",
+                border: "1px solid var(--border)",
                 color: "var(--text)",
-                backdropFilter: "blur(14px)",
               },
             }}
           />
