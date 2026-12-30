@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { getCachedProfile, getCachedUser } from "@/lib/supabase/auth-cache";
 import { AppShell } from "@/components/AppShell";
 
 export default async function ProtectedLayout({
@@ -7,20 +7,13 @@ export default async function ProtectedLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCachedUser();
 
   if (!user) {
     redirect("/login");
   }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("full_name")
-    .eq("id", user.id)
-    .single();
+  const profile = await getCachedProfile(user.id);
 
   const userName =
     profile?.full_name ||

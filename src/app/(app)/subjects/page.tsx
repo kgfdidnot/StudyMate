@@ -1,16 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import useSWR from "swr";
 import { FolderKanban, Plus, Pencil, Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import type { Subject } from "@/lib/types";
+import { fetcher } from "@/lib/fetcher";
 import { SUBJECT_COLORS } from "@/lib/validators";
 import { Modal } from "@/components/Modal";
 import { EmptyState } from "@/components/EmptyState";
 
 export default function SubjectsPage() {
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, isLoading, mutate } = useSWR<{ subjects: Subject[] }>(
+    "/api/subjects",
+    fetcher,
+    { revalidateOnFocus: false, keepPreviousData: true }
+  );
+  const subjects = data?.subjects ?? [];
+  const loading = isLoading && !data;
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Subject | null>(null);
   const [saving, setSaving] = useState(false);
@@ -18,23 +26,6 @@ export default function SubjectsPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [color, setColor] = useState<string>(SUBJECT_COLORS[0]);
-
-  async function loadSubjects() {
-    try {
-      const res = await fetch("/api/subjects");
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to load subjects");
-      setSubjects(data.subjects ?? []);
-    } catch {
-      toast.error("Could not load subjects.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadSubjects();
-  }, []);
 
   function openCreate() {
     setEditing(null);
@@ -54,39 +45,101 @@ export default function SubjectsPage() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim()) {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
       toast.error("Subject name is required.");
       return;
     }
 
+    const previous = subjects;
+    setModalOpen(false);
     setSaving(true);
+
+    if (editing) {
+      const optimistic: Subject = {
+        ...editing,
+        name: trimmedName,
+        description: description.trim() || null,
+        color,
+      };
+      void mutate(
+        {
+          subjects: subjects.map((s) => (s.id === editing.id ? optimistic : s)),
+        },
+        false
+      );
+
+      try {
+        const res = await fetch(`/api/subjects/${editing.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: trimmedName,
+            description: description.trim() || null,
+            color,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "Could not save subject");
+        void mutate(
+          {
+            subjects: previous.map((s) =>
+              s.id === editing.id ? { ...s, ...json.subject } : s
+            ),
+          },
+          false
+        );
+        toast.success("Subject updated!");
+      } catch (err) {
+        void mutate({ subjects: previous }, false);
+        toast.error(
+          err instanceof Error ? err.message : "Could not save subject"
+        );
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    const tempId = `temp-${Date.now()}`;
+    const optimisticNew: Subject = {
+      id: tempId,
+      user_id: "",
+      name: trimmedName,
+      description: description.trim() || null,
+      color,
+      created_at: new Date().toISOString(),
+      task_count: 0,
+      note_count: 0,
+    };
+    void mutate({ subjects: [optimisticNew, ...subjects] }, false);
+
     try {
-      const url = editing ? `/api/subjects/${editing.id}` : "/api/subjects";
-      const method = editing ? "PATCH" : "POST";
-      const res = await fetch(url, {
-        method,
+      const res = await fetch("/api/subjects", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(),
+          name: trimmedName,
           description: description.trim() || null,
           color,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not save subject");
-
-      if (editing) {
-        setSubjects((prev) =>
-          prev.map((s) => (s.id === editing.id ? { ...s, ...data.subject } : s))
-        );
-        toast.success("Subject updated!");
-      } else {
-        setSubjects((prev) => [data.subject, ...prev]);
-        toast.success("Subject added!");
-      }
-      setModalOpen(false);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not save subject");
+      void mutate(
+        (curr) => ({
+          subjects: (curr?.subjects ?? []).map((s) =>
+            s.id === tempId ? json.subject : s
+          ),
+        }),
+        false
+      );
+      toast.success("Subject added!");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not save subject");
+      void mutate({ subjects: previous }, false);
+      toast.error(
+        err instanceof Error ? err.message : "Could not save subject"
+      );
     } finally {
       setSaving(false);
     }
@@ -100,14 +153,19 @@ export default function SubjectsPage() {
     ) {
       return;
     }
+    const previous = subjects;
+    void mutate(
+      { subjects: subjects.filter((s) => s.id !== subject.id) },
+      false
+    );
     try {
       const res = await fetch(`/api/subjects/${subject.id}`, {
         method: "DELETE",
       });
       if (!res.ok) throw new Error();
-      setSubjects((prev) => prev.filter((s) => s.id !== subject.id));
       toast.success("Subject deleted.");
     } catch {
+      void mutate({ subjects: previous }, false);
       toast.error("Could not delete subject.");
     }
   }

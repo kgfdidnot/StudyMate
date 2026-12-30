@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { preload } from "swr";
 import {
   BookOpen,
   LayoutDashboard,
@@ -16,8 +17,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
+import { fetcher } from "@/lib/fetcher";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { ThemePicker } from "@/components/ThemePicker";
+import { TopProgressBar } from "@/components/TopProgressBar";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -27,6 +30,14 @@ const NAV_ITEMS = [
   { href: "/chat", label: "AI Chat", icon: MessageSquare },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
+
+// Preload SWR cache endpoints on sidebar hover/focus so tab switches feel instant
+const PRELOAD_MAP: Record<string, string[]> = {
+  "/subjects": ["/api/subjects"],
+  "/tasks": ["/api/tasks", "/api/subjects"],
+  "/notes": ["/api/notes", "/api/subjects"],
+  "/chat": ["/api/chat/sessions", "/api/notes"],
+};
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -38,7 +49,20 @@ export function AppShell({ children, userName, userEmail }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingHref, setPendingHref] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+
+  // Clear pending highlight as soon as the new route renders
+  useEffect(() => {
+    setPendingHref(null);
+  }, [pathname]);
+
+  // Safety fallback so progress bar never gets stuck on a cancelled navigation
+  useEffect(() => {
+    if (!pendingHref) return;
+    const timer = setTimeout(() => setPendingHref(null), 5000);
+    return () => clearTimeout(timer);
+  }, [pendingHref]);
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
@@ -54,6 +78,34 @@ export function AppShell({ children, userName, userEmail }: AppShellProps) {
       return () => document.removeEventListener("mousedown", handleOutsideClick);
     }
   }, [paletteOpen]);
+
+  const handlePrefetch = useCallback(
+    (href: string) => {
+      router.prefetch(href);
+      const urls = PRELOAD_MAP[href];
+      if (urls) {
+        for (const url of urls) {
+          void preload(url, fetcher);
+        }
+      }
+    },
+    [router]
+  );
+
+  const handleNavClick = useCallback(
+    (href: string) => {
+      const isCurrent = pathname === href || pathname.startsWith(`${href}/`);
+      if (!isCurrent) {
+        setPendingHref(href);
+      }
+    },
+    [pathname]
+  );
+
+  const isNavActive = (href: string) => {
+    if (pendingHref) return pendingHref === href;
+    return pathname === href || pathname.startsWith(`${href}/`);
+  };
 
   const initials = (userName || userEmail || "S")
     .split(" ")
@@ -76,11 +128,14 @@ export function AppShell({ children, userName, userEmail }: AppShellProps) {
 
   return (
     <div className="flex min-h-screen">
+      <TopProgressBar active={Boolean(pendingHref)} />
+
       {/* Desktop Sidebar */}
       <aside className="glass-side hidden w-60 shrink-0 flex-col border-r md:flex">
         <div className="flex h-20 items-center px-5">
           <Link
             href="/dashboard"
+            onClick={() => handleNavClick("/dashboard")}
             className="font-display flex items-center gap-2.5 text-xl font-bold text-[var(--text)]"
           >
             <span className="brand-mark flex h-9 w-9 items-center justify-center rounded-xl">
@@ -92,11 +147,14 @@ export function AppShell({ children, userName, userEmail }: AppShellProps) {
 
         <nav className="flex-1 space-y-1 px-3 py-2" aria-label="Main navigation">
           {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-            const active = pathname === href || pathname.startsWith(`${href}/`);
+            const active = isNavActive(href);
             return (
               <Link
                 key={href}
                 href={href}
+                onMouseEnter={() => handlePrefetch(href)}
+                onFocus={() => handlePrefetch(href)}
+                onClick={() => handleNavClick(href)}
                 className={`flex min-h-[44px] items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14.5px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)] ${
                   active
                     ? "bg-[var(--accent-soft)] font-semibold text-[var(--primary)]"
@@ -128,6 +186,7 @@ export function AppShell({ children, userName, userEmail }: AppShellProps) {
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface)]/90 px-4 backdrop-blur-sm sm:px-8">
           <Link
             href="/dashboard"
+            onClick={() => handleNavClick("/dashboard")}
             className="font-display flex items-center gap-2 text-base font-bold text-[var(--text)] md:hidden"
           >
             <span className="brand-mark flex h-8 w-8 items-center justify-center rounded-lg">
@@ -189,11 +248,14 @@ export function AppShell({ children, userName, userEmail }: AppShellProps) {
         className="glass-side fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t px-1 py-1.5 md:hidden"
       >
         {NAV_ITEMS.slice(0, 5).map(({ href, label, icon: Icon }) => {
-          const active = pathname === href || pathname.startsWith(`${href}/`);
+          const active = isNavActive(href);
           return (
             <Link
               key={href}
               href={href}
+              onMouseEnter={() => handlePrefetch(href)}
+              onFocus={() => handlePrefetch(href)}
+              onClick={() => handleNavClick(href)}
               className={`flex min-h-[48px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
                 active
                   ? "text-[var(--primary)]"

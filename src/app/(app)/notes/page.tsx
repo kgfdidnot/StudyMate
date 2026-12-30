@@ -1,18 +1,53 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
+import useSWR from "swr";
 import { FileText, Plus, Search, Trash2, Save, Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import type { Note, Subject } from "@/lib/types";
+import { fetcher } from "@/lib/fetcher";
 import { EmptyState } from "@/components/EmptyState";
 
 export default function NotesPage() {
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [loading, setLoading] = useState(true);
-
   const [subjectFilter, setSubjectFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  // Only debounce typing in the search box — initial load fires immediately (0ms)
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const notesKey = useMemo(() => {
+    const params = new URLSearchParams();
+    if (subjectFilter !== "all") params.set("subject_id", subjectFilter);
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    const qs = params.toString();
+    return qs ? `/api/notes?${qs}` : "/api/notes";
+  }, [subjectFilter, debouncedQuery]);
+
+  const {
+    data: notesData,
+    isLoading: notesLoading,
+    mutate: mutateNotes,
+  } = useSWR<{ notes: Note[] }>(notesKey, fetcher, {
+    revalidateOnFocus: false,
+    keepPreviousData: true,
+  });
+  const { data: subjectsData } = useSWR<{ subjects: Subject[] }>(
+    "/api/subjects",
+    fetcher,
+    { revalidateOnFocus: false, keepPreviousData: true }
+  );
+
+  const notes = notesData?.notes ?? [];
+  const subjects = subjectsData?.subjects ?? [];
+  const loading = notesLoading && !notesData;
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
@@ -20,35 +55,11 @@ export default function NotesPage() {
   const [subjectId, setSubjectId] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
+  const [loadingContent, setLoadingContent] = useState(false);
 
-  const loadData = useCallback(async () => {
-    try {
-      const params = new URLSearchParams();
-      if (subjectFilter !== "all") params.set("subject_id", subjectFilter);
-      if (searchQuery.trim()) params.set("q", searchQuery.trim());
-
-      const [notesRes, subjectsRes] = await Promise.all([
-        fetch(`/api/notes?${params.toString()}`),
-        fetch("/api/subjects"),
-      ]);
-      const notesData = await notesRes.json();
-      const subjectsData = await subjectsRes.json();
-      if (!notesRes.ok) throw new Error(notesData.error);
-      setNotes(notesData.notes ?? []);
-      setSubjects(subjectsData.subjects ?? []);
-    } catch {
-      toast.error("Could not load notes.");
-    } finally {
-      setLoading(false);
-    }
-  }, [subjectFilter, searchQuery]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      loadData();
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [loadData]);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  // Tracks which temp draft ID mapped to a real server ID
+  const contentCacheRef = useRef<Record<string, string>>({});
 
   async function selectNote(note: Note) {
     setSelectedId(note.id);
@@ -57,77 +68,184 @@ export default function NotesPage() {
     setSavedFlag(false);
 
     if (note.content !== undefined) {
+      contentCacheRef.current[note.id] = note.content;
       setContent(note.content);
       return;
     }
 
+    if (contentCacheRef.current[note.id] !== undefined) {
+      setContent(contentCacheRef.current[note.id]);
+      return;
+    }
+
+    if (note.id.startsWith("draft-")) {
+      setContent("");
+      return;
+    }
+
     setContent("");
+    setLoadingContent(true);
     try {
       const res = await fetch(`/api/notes/${note.id}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setContent(data.note?.content ?? "");
-      setNotes((prev) =>
-        prev.map((n) =>
-          n.id === note.id ? { ...n, content: data.note?.content ?? "" } : n
-        )
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      const loadedContent = json.note?.content ?? "";
+      contentCacheRef.current[note.id] = loadedContent;
+      setContent(loadedContent);
+      void mutateNotes(
+        (curr) => ({
+          notes: (curr?.notes ?? []).map((n) =>
+            n.id === note.id ? { ...n, content: loadedContent } : n
+          ),
+        }),
+        false
       );
     } catch {
       toast.error("Could not load note content.");
+    } finally {
+      setLoadingContent(false);
     }
   }
 
-  async function handleCreate() {
-    setSaving(true);
-    try {
-      const res = await fetch("/api/notes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: "Untitled note",
-          content: "",
-          subject_id: subjectFilter !== "all" ? subjectFilter : null,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not create note");
-      setNotes((prev) => [data.note, ...prev]);
-      selectNote(data.note);
-      toast.success("New note created!");
-    } catch {
-      toast.error("Could not create note.");
-    } finally {
-      setSaving(false);
-    }
+  /**
+   * Instant "New note": opens the editor IMMEDIATELY with a local draft,
+   * then creates the database row quietly in the background.
+   */
+  function handleCreate() {
+    const tempId = `draft-${Date.now()}`;
+    const targetSubjectId = subjectFilter !== "all" ? subjectFilter : null;
+    const matchedSubject = targetSubjectId
+      ? subjects.find((s) => s.id === targetSubjectId) ?? null
+      : null;
+
+    const draftNote: Note = {
+      id: tempId,
+      user_id: "",
+      subject_id: targetSubjectId,
+      title: "Untitled note",
+      content: "",
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      subjects: matchedSubject
+        ? {
+            id: matchedSubject.id,
+            name: matchedSubject.name,
+            color: matchedSubject.color,
+          }
+        : null,
+    };
+
+    // Instant UI update (0ms)
+    contentCacheRef.current[tempId] = "";
+    void mutateNotes((curr) => ({ notes: [draftNote, ...(curr?.notes ?? [])] }), false);
+    setSelectedId(tempId);
+    setTitle("Untitled note");
+    setContent("");
+    setSubjectId(targetSubjectId ?? "");
+    setSavedFlag(false);
+    requestAnimationFrame(() => titleInputRef.current?.select());
+
+    // Create on server in the background
+    void (async () => {
+      try {
+        const res = await fetch("/api/notes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Untitled note",
+            content: "",
+            subject_id: targetSubjectId,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "Could not create note");
+        const created: Note = json.note;
+        contentCacheRef.current[created.id] = created.content ?? "";
+
+        void mutateNotes(
+          (curr) => ({
+            notes: (curr?.notes ?? []).map((n) =>
+              n.id === tempId ? created : n
+            ),
+          }),
+          false
+        );
+        setSelectedId((curr) => (curr === tempId ? created.id : curr));
+      } catch {
+        void mutateNotes(
+          (curr) => ({ notes: (curr?.notes ?? []).filter((n) => n.id !== tempId) }),
+          false
+        );
+        setSelectedId((curr) => (curr === tempId ? null : curr));
+        toast.error("Could not create note.");
+      }
+    })();
   }
 
   async function handleSave() {
     if (!selectedId) return;
-    if (!title.trim()) {
+    if (selectedId.startsWith("draft-")) {
+      toast.message("Creating note, please wait a moment...");
+      return;
+    }
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
       toast.error("Note title cannot be empty.");
       return;
     }
 
     setSaving(true);
+    const previous = notes;
+    const matchedSubject = subjects.find((s) => s.id === subjectId) ?? null;
+    contentCacheRef.current[selectedId] = content;
+    void mutateNotes(
+      {
+        notes: notes.map((n) =>
+          n.id === selectedId
+            ? {
+                ...n,
+                title: trimmedTitle,
+                content,
+                subject_id: subjectId || null,
+                subjects: matchedSubject
+                  ? {
+                      id: matchedSubject.id,
+                      name: matchedSubject.name,
+                      color: matchedSubject.color,
+                    }
+                  : null,
+              }
+            : n
+        ),
+      },
+      false
+    );
+
     try {
       const res = await fetch(`/api/notes/${selectedId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: title.trim(),
+          title: trimmedTitle,
           content,
           subject_id: subjectId || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not save note");
-      setNotes((prev) =>
-        prev.map((n) => (n.id === selectedId ? data.note : n))
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not save note");
+      void mutateNotes(
+        (curr) => ({
+          notes: (curr?.notes ?? []).map((n) =>
+            n.id === selectedId ? json.note : n
+          ),
+        }),
+        false
       );
       setSavedFlag(true);
       toast.success("Note saved!");
       setTimeout(() => setSavedFlag(false), 2000);
     } catch (err) {
+      void mutateNotes({ notes: previous }, false);
       toast.error(err instanceof Error ? err.message : "Could not save note");
     } finally {
       setSaving(false);
@@ -136,18 +254,23 @@ export default function NotesPage() {
 
   async function handleDelete(id: string, noteTitle: string) {
     if (!window.confirm(`Delete "${noteTitle}"?`)) return;
+    const previous = notes;
+    void mutateNotes({ notes: notes.filter((n) => n.id !== id) }, false);
+    if (selectedId === id) {
+      setSelectedId(null);
+      setTitle("");
+      setContent("");
+      setSubjectId("");
+    }
+
+    if (id.startsWith("draft-")) return;
+
     try {
       const res = await fetch(`/api/notes/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error();
-      setNotes((prev) => prev.filter((n) => n.id !== id));
-      if (selectedId === id) {
-        setSelectedId(null);
-        setTitle("");
-        setContent("");
-        setSubjectId("");
-      }
       toast.success("Note deleted.");
     } catch {
+      void mutateNotes({ notes: previous }, false);
       toast.error("Could not delete note.");
     }
   }
@@ -166,8 +289,7 @@ export default function NotesPage() {
         <button
           type="button"
           onClick={handleCreate}
-          disabled={saving}
-          className="btn-primary inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
+          className="btn-primary inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold"
         >
           <Plus className="h-4 w-4" />
           New note
@@ -323,6 +445,7 @@ export default function NotesPage() {
                   </div>
 
                   <input
+                    ref={titleInputRef}
                     type="text"
                     aria-label="Note title"
                     value={title}
@@ -334,17 +457,21 @@ export default function NotesPage() {
                     className="font-display w-full border-b border-[var(--line)] bg-transparent pb-2 text-2xl font-bold text-[var(--text)] outline-none focus:border-[var(--accent)]"
                   />
 
-                  <textarea
-                    aria-label="Note content"
-                    value={content}
-                    onChange={(e) => {
-                      setContent(e.target.value);
-                      setSavedFlag(false);
-                    }}
-                    rows={12}
-                    placeholder="Start writing your notes here..."
-                    className="glass-input w-full resize-y rounded-xl p-3.5 text-base leading-relaxed"
-                  />
+                  {loadingContent ? (
+                    <div className="glass-inner h-64 animate-pulse rounded-xl" />
+                  ) : (
+                    <textarea
+                      aria-label="Note content"
+                      value={content}
+                      onChange={(e) => {
+                        setContent(e.target.value);
+                        setSavedFlag(false);
+                      }}
+                      rows={12}
+                      placeholder="Start writing your notes here..."
+                      className="glass-input w-full resize-y rounded-xl p-3.5 text-base leading-relaxed"
+                    />
+                  )}
                 </div>
               )}
             </div>

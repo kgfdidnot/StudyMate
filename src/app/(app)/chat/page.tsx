@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
+import useSWR from "swr";
 import dynamic from "next/dynamic";
 import {
   Sparkles,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatMessage, ChatSession, Note } from "@/lib/types";
+import { fetcher } from "@/lib/fetcher";
 
 const ReactMarkdown = dynamic(() => import("react-markdown"), {
   ssr: false,
@@ -26,15 +28,35 @@ const SUGGESTED_PROMPTS = [
 ];
 
 export default function ChatPage() {
+  const {
+    data: sessData,
+    isLoading: sessLoading,
+    mutate: mutateSessions,
+  } = useSWR<{ sessions: ChatSession[] }>("/api/chat/sessions", fetcher, {
+    revalidateOnFocus: false,
+    keepPreviousData: true,
+  });
+  const { data: notesData } = useSWR<{ notes: Note[] }>("/api/notes", fetcher, {
+    revalidateOnFocus: false,
+    keepPreviousData: true,
+  });
+
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const notes = notesData?.notes ?? [];
+  const loadingSessions = sessLoading && !sessData;
+
+  useEffect(() => {
+    if (sessData?.sessions) {
+      setSessions(sessData.sessions);
+    }
+  }, [sessData]);
+
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState("");
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [loadingSessions, setLoadingSessions] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -43,26 +65,6 @@ export default function ChatPage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
-
-  useEffect(() => {
-    async function loadInitial() {
-      try {
-        const [sessRes, notesRes] = await Promise.all([
-          fetch("/api/chat/sessions"),
-          fetch("/api/notes"),
-        ]);
-        const sessData = await sessRes.json();
-        const notesData = await notesRes.json();
-        setSessions(sessData.sessions ?? []);
-        setNotes(notesData.notes ?? []);
-      } catch {
-        toast.error("Could not load chat history.");
-      } finally {
-        setLoadingSessions(false);
-      }
-    }
-    loadInitial();
-  }, []);
 
   async function selectSession(id: string) {
     setActiveSessionId(id);
@@ -93,6 +95,12 @@ export default function ChatPage() {
       const res = await fetch(`/api/chat/sessions/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error();
       setSessions((prev) => prev.filter((s) => s.id !== id));
+      void mutateSessions(
+        (curr) => ({
+          sessions: (curr?.sessions ?? []).filter((s) => s.id !== id),
+        }),
+        false
+      );
       if (activeSessionId === id) {
         startNewChat();
       }
