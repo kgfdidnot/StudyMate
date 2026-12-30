@@ -11,6 +11,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
+import { getCachedProfile, getCachedUser } from "@/lib/supabase/auth-cache";
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -26,10 +27,7 @@ function priorityColorVar(priority: string): string {
 }
 
 export default async function DashboardPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const [supabase, user] = await Promise.all([createClient(), getCachedUser()]);
 
   const today = new Date();
   const todayStr = today.toISOString().slice(0, 10);
@@ -37,13 +35,9 @@ export default async function DashboardPage() {
   weekLater.setDate(today.getDate() + 7);
   const weekLaterStr = weekLater.toISOString().slice(0, 10);
 
-  const [profileRes, subjectsRes, tasksRes, notesRes, sessionsRes] =
+  const [profile, subjectsRes, tasksRes, notesRes, sessionsRes] =
     await Promise.all([
-      supabase
-        .from("profiles")
-        .select("full_name")
-        .eq("id", user!.id)
-        .single(),
+      getCachedProfile(user!.id),
       supabase
         .from("subjects")
         .select("id", { count: "exact", head: true })
@@ -52,7 +46,8 @@ export default async function DashboardPage() {
         .from("tasks")
         .select("id, title, due_date, priority, status, subjects(name, color)")
         .eq("user_id", user!.id)
-        .order("due_date", { ascending: true, nullsFirst: false }),
+        .order("due_date", { ascending: true, nullsFirst: false })
+        .limit(100),
       supabase
         .from("notes")
         .select("id", { count: "exact", head: true })
@@ -64,7 +59,7 @@ export default async function DashboardPage() {
     ]);
 
   const fullName =
-    profileRes.data?.full_name ||
+    profile?.full_name ||
     (user?.user_metadata?.full_name as string | undefined) ||
     "Student";
   const firstName = fullName.split(" ")[0] || "Student";

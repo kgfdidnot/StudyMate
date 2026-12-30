@@ -1,20 +1,25 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { ServerTimer } from "@/lib/timing";
 
 export async function GET() {
+  const timer = new ServerTimer();
   const supabase = await createClient();
   const {
     data: { user },
-  } = await supabase.auth.getUser();
+  } = await timer.measure("auth", () => supabase.auth.getUser());
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data, error } = await supabase
-    .from("chat_sessions")
-    .select("*")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false });
+  const { data, error } = await timer.measure("db", () =>
+    supabase
+      .from("chat_sessions")
+      .select("id, user_id, title, created_at")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(50)
+  );
 
   if (error) {
     return NextResponse.json(
@@ -23,14 +28,23 @@ export async function GET() {
     );
   }
 
-  return NextResponse.json({ sessions: data ?? [] });
+  return NextResponse.json(
+    { sessions: data ?? [] },
+    {
+      headers: {
+        "Server-Timing": timer.header(),
+        "Cache-Control": "private, no-store",
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
+  const timer = new ServerTimer();
   const supabase = await createClient();
   const {
     data: { user },
-  } = await supabase.auth.getUser();
+  } = await timer.measure("auth", () => supabase.auth.getUser());
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -41,11 +55,13 @@ export async function POST(request: Request) {
       ? body.title.trim().slice(0, 60)
       : "New chat";
 
-  const { data, error } = await supabase
-    .from("chat_sessions")
-    .insert({ user_id: user.id, title })
-    .select()
-    .single();
+  const { data, error } = await timer.measure("db_insert", () =>
+    supabase
+      .from("chat_sessions")
+      .insert({ user_id: user.id, title })
+      .select("id, user_id, title, created_at")
+      .single()
+  );
 
   if (error) {
     return NextResponse.json(
@@ -54,5 +70,14 @@ export async function POST(request: Request) {
     );
   }
 
-  return NextResponse.json({ session: data }, { status: 201 });
+  return NextResponse.json(
+    { session: data },
+    {
+      status: 201,
+      headers: {
+        "Server-Timing": timer.header(),
+        "Cache-Control": "private, no-store",
+      },
+    }
+  );
 }

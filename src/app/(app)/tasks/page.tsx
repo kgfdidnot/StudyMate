@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useState, useMemo } from "react";
+import useSWR from "swr";
 import {
   CheckSquare,
   Plus,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Subject, Task, TaskPriority, TaskStatus } from "@/lib/types";
+import { fetcher } from "@/lib/fetcher";
 import { Modal } from "@/components/Modal";
 import { EmptyState } from "@/components/EmptyState";
 
@@ -28,12 +30,34 @@ function isOverdue(task: Task): boolean {
 }
 
 export default function TasksPage() {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [loading, setLoading] = useState(true);
-
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
+
+  const tasksKey = useMemo(() => {
+    const params = new URLSearchParams();
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    if (subjectFilter !== "all") params.set("subject_id", subjectFilter);
+    const qs = params.toString();
+    return qs ? `/api/tasks?${qs}` : "/api/tasks";
+  }, [statusFilter, subjectFilter]);
+
+  const {
+    data: tasksData,
+    isLoading: tasksLoading,
+    mutate: mutateTasks,
+  } = useSWR<{ tasks: Task[] }>(tasksKey, fetcher, {
+    revalidateOnFocus: false,
+    keepPreviousData: true,
+  });
+  const { data: subjectsData } = useSWR<{ subjects: Subject[] }>(
+    "/api/subjects",
+    fetcher,
+    { revalidateOnFocus: false, keepPreviousData: true }
+  );
+
+  const tasks = tasksData?.tasks ?? [];
+  const subjects = subjectsData?.subjects ?? [];
+  const loading = tasksLoading && !tasksData;
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Task | null>(null);
@@ -45,32 +69,6 @@ export default function TasksPage() {
   const [dueDate, setDueDate] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [status, setStatus] = useState<TaskStatus>("todo");
-
-  const loadData = useCallback(async () => {
-    try {
-      const params = new URLSearchParams();
-      if (statusFilter !== "all") params.set("status", statusFilter);
-      if (subjectFilter !== "all") params.set("subject_id", subjectFilter);
-
-      const [tasksRes, subjectsRes] = await Promise.all([
-        fetch(`/api/tasks?${params.toString()}`),
-        fetch("/api/subjects"),
-      ]);
-      const tasksData = await tasksRes.json();
-      const subjectsData = await subjectsRes.json();
-      if (!tasksRes.ok) throw new Error(tasksData.error);
-      setTasks(tasksData.tasks ?? []);
-      setSubjects(subjectsData.subjects ?? []);
-    } catch {
-      toast.error("Could not load tasks.");
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, subjectFilter]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
 
   function openCreate() {
     setEditing(null);
@@ -96,20 +94,93 @@ export default function TasksPage() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim()) {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
       toast.error("Task title is required.");
       return;
     }
 
+    const previous = tasks;
+    const matchedSubject = subjects.find((s) => s.id === subjectId) ?? null;
+    setModalOpen(false);
     setSaving(true);
+
+    if (editing) {
+      const optimistic: Task = {
+        ...editing,
+        title: trimmedTitle,
+        description: description.trim() || null,
+        subject_id: subjectId || null,
+        due_date: dueDate || null,
+        priority,
+        status,
+        subjects: matchedSubject
+          ? {
+              id: matchedSubject.id,
+              name: matchedSubject.name,
+              color: matchedSubject.color,
+            }
+          : null,
+      };
+      void mutateTasks(
+        { tasks: tasks.map((t) => (t.id === editing.id ? optimistic : t)) },
+        false
+      );
+
+      try {
+        const res = await fetch(`/api/tasks/${editing.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: trimmedTitle,
+            description: description.trim() || null,
+            subject_id: subjectId || null,
+            due_date: dueDate || null,
+            priority,
+            status,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "Could not save task");
+        void mutateTasks();
+        toast.success("Task updated!");
+      } catch (err) {
+        void mutateTasks({ tasks: previous }, false);
+        toast.error(err instanceof Error ? err.message : "Could not save task");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    const tempId = `temp-${Date.now()}`;
+    const optimisticNew: Task = {
+      id: tempId,
+      user_id: "",
+      subject_id: subjectId || null,
+      title: trimmedTitle,
+      description: description.trim() || null,
+      due_date: dueDate || null,
+      priority,
+      status,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      subjects: matchedSubject
+        ? {
+            id: matchedSubject.id,
+            name: matchedSubject.name,
+            color: matchedSubject.color,
+          }
+        : null,
+    };
+    void mutateTasks({ tasks: [optimisticNew, ...tasks] }, false);
+
     try {
-      const url = editing ? `/api/tasks/${editing.id}` : "/api/tasks";
-      const method = editing ? "PATCH" : "POST";
-      const res = await fetch(url, {
-        method,
+      const res = await fetch("/api/tasks", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: title.trim(),
+          title: trimmedTitle,
           description: description.trim() || null,
           subject_id: subjectId || null,
           due_date: dueDate || null,
@@ -117,13 +188,19 @@ export default function TasksPage() {
           status,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not save task");
-
-      toast.success(editing ? "Task updated!" : "Task added!");
-      setModalOpen(false);
-      await loadData();
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not save task");
+      void mutateTasks(
+        (curr) => ({
+          tasks: (curr?.tasks ?? []).map((t) =>
+            t.id === tempId ? json.task : t
+          ),
+        }),
+        false
+      );
+      toast.success("Task added!");
     } catch (err) {
+      void mutateTasks({ tasks: previous }, false);
       toast.error(err instanceof Error ? err.message : "Could not save task");
     } finally {
       setSaving(false);
@@ -132,6 +209,15 @@ export default function TasksPage() {
 
   async function toggleDone(task: Task) {
     const nextStatus: TaskStatus = task.status === "done" ? "todo" : "done";
+    const previous = tasks;
+    void mutateTasks(
+      {
+        tasks: tasks.map((t) =>
+          t.id === task.id ? { ...t, status: nextStatus } : t
+        ),
+      },
+      false
+    );
     try {
       const res = await fetch(`/api/tasks/${task.id}`, {
         method: "PATCH",
@@ -139,23 +225,25 @@ export default function TasksPage() {
         body: JSON.stringify({ status: nextStatus }),
       });
       if (!res.ok) throw new Error();
-      setTasks((prev) =>
-        prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t))
+      toast.success(
+        nextStatus === "done" ? "Marked as done!" : "Moved back to To Do"
       );
-      toast.success(nextStatus === "done" ? "Marked as done!" : "Moved back to To Do");
     } catch {
+      void mutateTasks({ tasks: previous }, false);
       toast.error("Could not update task status.");
     }
   }
 
   async function handleDelete(task: Task) {
     if (!window.confirm(`Delete "${task.title}"?`)) return;
+    const previous = tasks;
+    void mutateTasks({ tasks: tasks.filter((t) => t.id !== task.id) }, false);
     try {
       const res = await fetch(`/api/tasks/${task.id}`, { method: "DELETE" });
       if (!res.ok) throw new Error();
-      setTasks((prev) => prev.filter((t) => t.id !== task.id));
       toast.success("Task deleted.");
     } catch {
+      void mutateTasks({ tasks: previous }, false);
       toast.error("Could not delete task.");
     }
   }
